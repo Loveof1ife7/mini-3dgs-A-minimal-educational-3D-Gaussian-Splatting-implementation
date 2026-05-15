@@ -61,20 +61,20 @@ class DensityController:
         gaussians.density_and_split(grad_th, scene_extent)
         gaussians.density_and_clone(grad_th, scene_extent)
         
-        keep = (gaussians.get_opacity().squeeze(1) > 0.01)
+        keep = gaussians.get_opacity.squeeze(1) > 0.01
         if keep.numel() > 0:
             gaussians.prune_points(keep)
             
         if isinstance(optimizer, torch.optim.Adam):
             optimizer.param_groups.clear()
-            optimizer.state.clear
+            optimizer.state.clear()
             optimizer.add_param_group({'params': gaussians.get_parameters()})
     
     def _compute_gradient_mask(self,
                               gaussians: GaussianModel,
                               grad_threshold: float) -> torch.Tensor:
         if gaussians._xyz.grad is None:
-            return torch.zeros_like(gaussians.get_num_points(), dtype=torch.bool, device=gaussians._xyz.device)
+            return torch.zeros(gaussians.get_num_points(), dtype=torch.bool, device=gaussians._xyz.device)
         
         return gaussians._xyz.grad.norm(dim=-1) > grad_threshold
         
@@ -83,8 +83,8 @@ class DensityController:
                       percent_dense: float,
                       scene_extent: float) -> torch.Tensor:
         """计算尺寸掩码 (大/小高斯)"""
-        size = gaussians.get_scaling().mean(dim = -1)
-        th = torch.quantile(size, torch.tensor(percent_dense, device = size.device))
+        size = gaussians.get_scaling.mean(dim=-1)
+        th = torch.quantile(size, torch.tensor(percent_dense, device=size.device))
         return size > th
     
 class GaussianOptimizer:

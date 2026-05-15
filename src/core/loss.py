@@ -1,79 +1,61 @@
-from torch import nn
-from typing import Tuple, Dict
-import torch
-from torch.nn import functional as F
+from __future__ import annotations
 
-from config.config import TrainingConfig
-from src.core.gaussian_model import GaussianModel
+from typing import Dict, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
 
 class SSIMLoss(nn.Module):
-    def __init__(self, window_size: int = 11, size_average: bool = True):
+    """A compact SSIM-based dissimilarity loss."""
+
+    def __init__(self, window_size: int = 11):
         super().__init__()
         self.window_size = window_size
-        self.size_average = size_average
         self.C1 = 0.01 ** 2
         self.C2 = 0.03 ** 2
 
-    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:        
-        K = self.window_size
-        pad = K // 2
-        device = pred.device
-        x = torch.arange(K, device=device).float() - (K - 1)/2
-        g1d = torch.exp(-x**2 / (2 * (K/6) **2)) # sigma /approx K/6
-        g1d = (g1d / g1d.sum()).view(1, 1, K)
-        
-        def blur(img: torch.Tensor) -> torch.Tensor:
-            out = F.conv2d(img, g1d.unsqueeze(3), padding=(0, pad), groups=img.shape[1])
-            out = F.conv2d(out, g1d.unsqueeze(2), padding=(pad, 0), groups=img.shape[1])
-            return out
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        kernel = self._build_kernel(pred.device, pred.dtype, pred.shape[1])
 
-        mu_x = blur(pred)
-        mu_y = blur(target)
-        
-        sigma_x = blur(pred**2) - mu_x**2
-        sigma_y = blur(target**2) - mu_y**2
-        sigma_xy = blur(pred * target) - mu_x * mu_y
-        
-        ssim = ((2 * mu_x * mu_y + self.C1) * (2 * sigma_xy + self.C2)) / (
-       (mu_x ** 2 + mu_y ** 2 + self.C1) * (sigma_x + sigma_y + self.C2))
-        ssim = ssim.clamp(0, 1)
+        mu_x = self._blur(pred, kernel)
+        mu_y = self._blur(target, kernel)
+
+        sigma_x = self._blur(pred * pred, kernel) - mu_x.square()
+        sigma_y = self._blur(target * target, kernel) - mu_y.square()
+        sigma_xy = self._blur(pred * target, kernel) - (mu_x * mu_y)
+
+        numerator = (2 * mu_x * mu_y + self.C1) * (2 * sigma_xy + self.C2)
+        denominator = (mu_x.square() + mu_y.square() + self.C1) * (sigma_x + sigma_y + self.C2)
+        ssim_map = (numerator / denominator.clamp_min(1e-8)).clamp(0.0, 1.0)
+        return 1.0 - ssim_map.mean()
+
+    def _build_kernel(self, device: torch.device, dtype: torch.dtype, channels: int) -> torch.Tensor:
+        coords = torch.arange(self.window_size, device=device, dtype=dtype) - (self.window_size - 1) * 0.5
+        sigma = max(self.window_size / 6.0, 1e-3)
+        kernel_1d = torch.exp(-(coords.square()) / (2.0 * sigma * sigma))
+        kernel_1d = kernel_1d / kernel_1d.sum()
+        kernel_2d = torch.outer(kernel_1d, kernel_1d)
+        return kernel_2d.view(1, 1, self.window_size, self.window_size).repeat(channels, 1, 1, 1)
+
+    def _blur(self, image: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
+        padding = self.window_size // 2
+        return F.conv2d(image, kernel, padding=padding, groups=image.shape[1])
+
 
 class GaussianLoss(nn.Module):
     def __init__(self, lambda_dssim: float = 0.2):
         super().__init__()
         self.lambda_dssim = lambda_dssim
-        self.ssim_loss = SSIMLoss()    
-    def forward(self,
-                rendered: torch.Tensor,
-                target: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, float]]:
-        
-        """
-        计算总损失 = (1-λ)*L1 + λ*D-SSIM
-        
-        Returns:
-            (total_loss, loss_dict)
-        """
+        self.ssim_loss = SSIMLoss()
+
+    def forward(self, rendered: torch.Tensor, target: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, float]]:
         l1 = (rendered - target).abs().mean()
         dssim = self.ssim_loss(rendered, target)
-        total_loss = (1 - self.lambda_dssim) * l1 + self.lambda_dssim * dssim
-        return total_loss, {
+        total = (1.0 - self.lambda_dssim) * l1 + self.lambda_dssim * dssim
+        return total, {
             "l1": float(l1.detach().cpu()),
             "dssim": float(dssim.detach().cpu()),
-            "total_loss": float(total_loss.detach().cpu())
-            }
-    
-    
-if __name__ == "__main__":
-    ssim_loss = SSIMLoss()
-    gaussian_loss = GaussianLoss()
-    pred = torch.randn(1, 3, 256, 256) # batch=1, RGB, 32x32
-    target = torch.randn(1, 3, 256, 256)
-    print("=== Running SSIMLoss ===")
-    loss_val = ssim_loss(pred, target)
-    print("SSIMLoss output:", loss_val)
-
-    print("\n=== Running GaussianLoss ===")
-    total, logs = gaussian_loss(pred, target)
-    print("GaussianLoss total:", total)
-    print("Details:", logs)
-        
+            "total_loss": float(total.detach().cpu()),
+        }

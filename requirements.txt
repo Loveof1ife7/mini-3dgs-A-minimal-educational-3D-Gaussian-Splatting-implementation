@@ -1,5 +1,6 @@
 torch>=1.9.0
 torchvision>=0.10.0
+triton>=2.1.0; platform_system == "Linux"
 numpy>=1.21.0
 opencv-python>=4.5.0
 open3d>=0.13.0

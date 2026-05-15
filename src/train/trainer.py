@@ -1,91 +1,149 @@
-from core.gaussian_model import GaussianModel
-from core.camera import Camera
-from core.renderer import GaussianRenderer
-from core.loss import GaussianLoss, SSIMLoss
-from core.optimizer import GaussianOptimizer
-from config.config import TrainingConfig
-from data.dataset import CameraDataset, COLMAPDataset
+from __future__ import annotations
 
-from typing import List, Dict
+import random
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import torch
+
+from config.config import TrainingConfig
+from src.core.camera import Camera
+from src.core.gaussian_model import GaussianModel
+from src.core.loss import GaussianLoss
+from src.core.optimizer import GaussianOptimizer
+from src.core.renderer import GaussianRenderer, RenderSettings
+from src.utils.io_utils import IOUtils
 
 
 class GaussianTrainer:
-    """3DGS训练器"""
+    """A compact trainer suitable for the demo pipeline."""
+
     def __init__(self, config: TrainingConfig):
         self.config = config
-        
-        # 核心组件
-        self.dataset: CameraDataset
-        self.gaussians: GaussianModel
-        self.renderer: GaussianRenderer
-        self.optimizer: GaussianOptimizer
-        self.loss_fn: GaussianLoss
-        
-        # 训练状态
-        self.iteration: int = 0
-        self.scene_extent: float = 0.0
-        
-        # 日志记录
-        self.train_losses: List[float] = []
-        self.val_losses: List[float] = []
-        
-    def setup(self) -> None:
-        """
-        设置训练环境
-        
-        流水线:
-        1. 初始化数据集
-        2. 从点云初始化高斯模型
-        3. 设置渲染器
-        4. 设置优化器和损失函数
-        5. 计算场景范围
-        """
-        pass
+        self.gaussians = GaussianModel(config).to(self._device())
+        self.renderer = GaussianRenderer(tile_size=config.tile_size, raster_backend=config.renderer_backend)
+        self.optimizer = GaussianOptimizer(self.gaussians, config)
+        self.loss_fn = GaussianLoss()
 
-    def train(self) -> None:
-        """
-        主训练循环
-        
-        流水线:
-        1. 随机选择训练相机
-        2. 渲染当前视角
-        3. 计算损失
-        4. 反向传播
-        5. 优化步骤
-        6. 密度控制 (定期)
-        7. 验证评估 (定期)
-        8. 保存检查点 (定期)
-        """
-        pass
+        self.train_cameras: List[Camera] = []
+        self.test_cameras: List[Camera] = []
+        self.iteration: int = 0
+        self.scene_extent: float = 1.0
+
+    def setup(
+        self,
+        train_cameras: Optional[List[Camera]] = None,
+        test_cameras: Optional[List[Camera]] = None,
+        point_cloud_path: Optional[str] = None,
+        num_random_points: int = 512,
+    ) -> None:
+        self.train_cameras = train_cameras or []
+        self.test_cameras = test_cameras or []
+
+        if point_cloud_path:
+            self.gaussians.create_from_pcd(point_cloud_path)
+        else:
+            self.gaussians.create_from_random(num_random_points, scene_extent=1.0)
+
+        self.scene_extent = self.get_scene_extent()
+        self.optimizer.setup_optimizer()
+
+    def train(self, iterations: Optional[int] = None) -> List[Dict[str, float]]:
+        if not self.train_cameras:
+            raise ValueError("No training cameras available.")
+
+        steps = iterations or self.config.iterations
+        history: List[Dict[str, float]] = []
+        for _ in range(steps):
+            camera = random.choice(self.train_cameras)
+            logs = self.train_step(camera)
+            history.append(logs)
+        return history
 
     def train_step(self, camera: Camera) -> Dict[str, float]:
-        """
-        单步训练
-        """
-        pass
+        if camera.image is None:
+            raise ValueError("Training camera is missing a target image.")
 
+        self.iteration += 1
+        self.optimizer.zero_grad()
+        self.optimizer.update_learning_rate(self.iteration)
+
+        settings = RenderSettings(
+            image_height=self.config.image_height,
+            image_width=self.config.image_width,
+            bg_color=torch.zeros(3, device=self._device()),
+            raster_backend=self.config.renderer_backend,
+        )
+        rendered = self.renderer.render(camera, self.gaussians, settings)["image"].unsqueeze(0)
+        target = camera.image.to(self._device()).unsqueeze(0)
+
+        loss, logs = self.loss_fn(rendered, target)
+        loss.backward()
+        self.optimizer.step()
+        self.optimizer.densify_and_prune(self.iteration, self.scene_extent)
+        return logs
+
+    @torch.no_grad()
     def validate(self) -> Dict[str, float]:
-        """
-        验证评估
-        """
-        pass
+        if not self.test_cameras:
+            return {"total_loss": 0.0}
 
-    def save_checkpoint(self, iteration: int) -> None:
-        """
-        保存检查点
-        """
-        pass
+        losses = []
+        settings = RenderSettings(
+            image_height=self.config.image_height,
+            image_width=self.config.image_width,
+            bg_color=torch.zeros(3, device=self._device()),
+            raster_backend=self.config.renderer_backend,
+        )
+        for camera in self.test_cameras:
+            if camera.image is None:
+                continue
+            rendered = self.renderer.render(camera, self.gaussians, settings)["image"].unsqueeze(0)
+            target = camera.image.to(self._device()).unsqueeze(0)
+            loss, _ = self.loss_fn(rendered, target)
+            losses.append(float(loss.detach().cpu()))
 
-    def load_checkpoint(self, iteration: int) -> None:
-        """
-        加载检查点
-        """
-        pass
+        return {"total_loss": sum(losses) / max(len(losses), 1)}
+
+    def save_checkpoint(self, iteration: Optional[int] = None) -> Path:
+        step = self.iteration if iteration is None else iteration
+        output_dir = Path(self.config.output_path)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_path = output_dir / f"checkpoint_{step:06d}.pt"
+        torch.save(
+            {
+                "iteration": step,
+                "config": self.config.__dict__,
+                "model": self.gaussians.state_dict(),
+            },
+            checkpoint_path,
+        )
+        return checkpoint_path
+
+    def load_checkpoint(self, path: str) -> None:
+        state = torch.load(path, map_location=self._device())
+        self.gaussians.load_state_dict(state["model"])
+        self.iteration = int(state.get("iteration", 0))
 
     def get_scene_extent(self) -> float:
-        """
-        计算场景范围
-        """
-        pass
+        if self.gaussians.get_num_points() == 0:
+            return 1.0
 
-    
+        xyz = self.gaussians.get_xyz.detach()
+        extent = (xyz.max(dim=0).values - xyz.min(dim=0).values).mean().item()
+        return max(extent, 1e-3)
+
+    def render_preview(self, camera: Camera, output_path: str) -> None:
+        settings = RenderSettings(
+            image_height=self.config.image_height,
+            image_width=self.config.image_width,
+            bg_color=torch.zeros(3, device=self._device()),
+            raster_backend=self.config.renderer_backend,
+        )
+        image = self.renderer.render(camera, self.gaussians, settings)["image"]
+        IOUtils.save_image(image, output_path)
+
+    def _device(self) -> torch.device:
+        if self.config.device == "cuda" and torch.cuda.is_available():
+            return torch.device("cuda")
+        return torch.device("cpu")

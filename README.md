@@ -174,4 +174,82 @@ COLMAPDataset Camera  Renderer  GaussianLoss  PyTorch  Optimizer DensityControll
 Trainer  Controller Controller Controller  Model   Optimizer
 ```
 
-## 
+## Triton Render
+
+目前 `src/core/renderer.py` 新增了 `triton` 渲染后端，并尽量按 `dependency/diff-gaussian-rasterization` 的前向流程来组织：
+
+- `preprocess`
+- `duplicateWithKeys` 风格的 tile 展开
+- `sort + range build`
+- `per-tile render`
+
+当前实现特点：
+
+- 保留 `torch` 后端，方便调试和对照
+- CUDA 下可直接切到 `triton` 后端
+- 前向使用 Triton kernel
+- 反向目前仍然回退到等价的 PyTorch 重算图
+
+相关输出里也显式暴露了：
+
+- `conic_opacity`
+- `tile_ranges`
+- `point_list`
+- `final_T`
+- `n_contrib`
+
+## Demo
+
+可以直接渲染项目内置的 demo 场景：
+
+```bash
+python main.py --backend triton --image-size 512 --num-points 512 --output output/demo.png
+```
+
+如果你使用 `ffgs` 环境：
+
+```bash
+conda run -n ffgs python main.py --backend triton --image-size 512 --num-points 512 --output output/demo.png
+```
+
+当前 demo 示例图：
+
+![Demo Hero](results/showcase/hero_triton.png)
+
+更多生成结果见：
+
+- `results/showcase/render_torch.png`
+- `results/showcase/render_triton.png`
+- `results/compare_gsplat/render_gsplat.png`
+
+## Benchmark
+
+基础 benchmark：
+
+```bash
+conda run -n ffgs python scripts/benchmark_renderer.py --image-size 256 --num-points 512 --iters 50
+```
+
+生成完整展示资产：
+
+```bash
+conda run -n ffgs python scripts/build_showcase.py --image-size 256 --num-points 512 --iters 50
+```
+
+和 `gsplat` 做对比：
+
+```bash
+conda run -n ffgs python scripts/compare_triton_vs_gsplat.py --image-size 256 --num-points 512 --iters 50
+```
+
+当前一组结果如下：
+
+| Setup | Torch | Triton | Speedup |
+| --- | ---: | ---: | ---: |
+| `256x256`, `512` gaussians, `20` iters | `164.430 ms` | `4.562 ms` | `36.04x` |
+
+`gsplat` 对比：
+
+| Setup | Ours (Triton) | gsplat | Ours / gsplat | Mean Abs Diff |
+| --- | ---: | ---: | ---: | ---: |
+| `256x256`, `512` gaussians, `20` iters | `9.468 ms` | `1.088 ms` | `8.70x` | `0.003482` |

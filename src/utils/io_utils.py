@@ -24,11 +24,20 @@ class IOUtils:
     
     @staticmethod
     def load_image(path: str) -> torch.Tensor:
-        pass
+        if Image is None:
+            raise ImportError("Pillow is required to load images.")
+        image = Image.open(path).convert("RGB")
+        array = np.asarray(image, dtype=np.float32) / 255.0
+        return torch.from_numpy(array).permute(2, 0, 1)
     
     @staticmethod
     def save_point_cloud(points: np.ndarray, colors: np.ndarray, path: str) -> None:
-        pass
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if colors is None:
+            arr = points.astype(np.float32)
+        else:
+            arr = np.concatenate([points, colors], axis=-1).astype(np.float32)
+        np.save(path, arr)
     
     @staticmethod
     def load_point_cloud(path: str) -> Tuple[np.ndarray, Optional[np.ndarray]]:
@@ -83,6 +92,10 @@ class IOUtils:
             return pts, cols
         except Exception:
             return np.zeros((0, 3), dtype=np.float32), None
+
+    @staticmethod
+    def load_pcd(path: str) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        return IOUtils.load_point_cloud(path)
         
 
 # pts, cols = IOUtils.load_point_cloud("model.npz")
