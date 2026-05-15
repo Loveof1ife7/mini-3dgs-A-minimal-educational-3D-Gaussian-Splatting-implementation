@@ -1,0 +1,11 @@
+{
+  "image_size": 256,
+  "num_points": 512,
+  "warmup": 5,
+  "iters": 20,
+  "ours_triton_ms": 9.46841323748231,
+  "gsplat_ms": 1.0877166874706745,
+  "ours_over_gsplat": 8.704852418417625,
+  "mean_abs_diff": 0.0034820283763110638,
+  "max_abs_diff": 0.11986389756202698
+}

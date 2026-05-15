@@ -176,7 +176,7 @@ Trainer  Controller Controller Controller  Model   Optimizer
 
 ## Triton Render
 
-目前 `src/core/renderer.py` 新增了 `triton` 渲染后端，并尽量按 `dependency/diff-gaussian-rasterization` 的前向流程来组织：
+目前 `src/core/renderer.py` 新增了 `triton` 渲染后端，并尽量按`diff-gaussian-rasterization` 的前向流程来组织：
 
 - `preprocess`
 - `duplicateWithKeys` 风格的 tile 展开
@@ -214,13 +214,13 @@ conda run -n ffgs python main.py --backend triton --image-size 512 --num-points 
 
 当前 demo 示例图：
 
-![Demo Hero](results/showcase/hero_triton.png)
+![Demo Hero](output/showcase/hero_triton.png)
 
 更多生成结果见：
 
-- `results/showcase/render_torch.png`
-- `results/showcase/render_triton.png`
-- `results/compare_gsplat/render_gsplat.png`
+- `output/showcase/render_torch.png`
+- `output/showcase/render_triton.png`
+- `output/compare_gsplat/render_gsplat.png`
 
 ## Benchmark
 

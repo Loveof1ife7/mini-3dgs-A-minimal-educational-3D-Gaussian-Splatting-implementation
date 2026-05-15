@@ -1,0 +1,11 @@
+{
+  "image_size": 256,
+  "num_points": 512,
+  "iters": 20,
+  "torch_ms": 164.42970018833876,
+  "triton_ms": 4.562141560018063,
+  "speedup_vs_torch": 36.04221789814162,
+  "torch_image": "results/showcase/render_torch.png",
+  "triton_image": "results/showcase/render_triton.png",
+  "hero_image": "results/showcase/hero_triton.png"
+}
